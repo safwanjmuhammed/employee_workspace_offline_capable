@@ -5,8 +5,6 @@ import 'package:dio/dio.dart';
 import 'package:employee_workspace_offline_capable/src/core/clock/company_clock.dart';
 import 'package:employee_workspace_offline_capable/src/core/db/app_database.dart';
 import 'package:employee_workspace_offline_capable/src/core/dio_api_service/api_service.dart';
-import 'package:employee_workspace_offline_capable/src/core/location/location_service.dart';
-import 'package:employee_workspace_offline_capable/src/core/network/connectivity_service.dart';
 import 'package:employee_workspace_offline_capable/src/core/sync/sync_engine.dart';
 import 'package:employee_workspace_offline_capable/src/feature/attendance/data/datasources/attendance_remote_datasource.dart';
 import 'package:employee_workspace_offline_capable/src/feature/attendance/data/datasources/outbox_store.dart';
@@ -18,19 +16,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-class _FakeConnectivity implements ConnectivityService {
-  _FakeConnectivity(this.online);
-  bool online;
-
-  @override
-  Future<bool> isOnline() async => online;
-
-  @override
-  Stream<bool> get onOnlineChanged => const Stream.empty();
-}
+import 'helpers/test_fakes.dart';
 
 /// Simulates a server that commits on attempt 1 then times out before replying,
-/// and replays the committed result on retry with the same Idempotency-Key.
+/// and replays the committed result on retry with the same `Idempotency-Key`.
 class _AcceptThenTimeoutAdapter implements HttpClientAdapter {
   final List<Map<String, dynamic>> serverRecords = [];
   final Set<String> seenKeys = {};
@@ -80,7 +69,7 @@ void main() {
   late AppDatabase db;
 
   setUp(() async {
-    tempDir = await Directory.systemTemp.createTemp('emp_idem_test_');
+    tempDir = await Directory.systemTemp.createTemp('shiftsync_idem_test_');
     db = await AppDatabase.open(
       customPath: p.join(tempDir.path, 'test.db'),
       factory: databaseFactoryFfi,
@@ -89,7 +78,9 @@ void main() {
 
   tearDown(() async {
     await db.close();
-    await tempDir.delete(recursive: true);
+    try {
+      await tempDir.delete(recursive: true);
+    } catch (_) {}
   });
 
   test('repeated taps and retry after timeout produce a single server record',
@@ -98,10 +89,10 @@ void main() {
     final dio = Dio(BaseOptions(baseUrl: 'http://localhost:8080'))
       ..httpClientAdapter = adapter;
 
-    final connectivity = _FakeConnectivity(false);
+    final connectivity = FakeConnectivityService(initialOnline: false);
     final clock = SystemCompanyClock(
       timezoneName: 'Asia/Kolkata',
-      nowProvider: () => DateTime.utc(2026, 11, 19, 4, 0),
+      nowProvider: () => DateTime.utc(2026, 11, 27, 4, 0),
     );
     final cache = CacheStore(db);
     final outbox = OutboxStore(db);
@@ -113,9 +104,7 @@ void main() {
     );
     final attendance = AttendanceService(
       clock: clock,
-      locationService: ConfigurableLocationService(
-        modeProvider: () => LocationSimulationMode.insideOffice,
-      ),
+      locationService: FakeLocationService(),
       repository: AttendanceRepositoryImpl(cache: cache, outbox: outbox),
       syncEngine: syncEngine,
     );
@@ -130,7 +119,7 @@ void main() {
     expect((await outbox.getAllEvents()).length, 1);
 
     // Connectivity returns, attempt 1 commits on server then times out.
-    connectivity.online = true;
+    connectivity.setOnline(true);
     final firstSync = await syncEngine.syncPending();
     expect(firstSync.stoppedOnTransientError, isTrue);
     expect(firstSync.remainingPendingCount, 1);
@@ -145,5 +134,6 @@ void main() {
 
     final events = await outbox.getAllEvents();
     expect(events.single.syncStatus, SyncStatus.synced);
+    connectivity.dispose();
   });
 }

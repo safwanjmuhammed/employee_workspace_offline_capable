@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Employee Workspace (Debug - .env.json)",
+      "name": "ShiftSync (Debug - .env.json)",
       "request": "launch",
       "type": "dart",
       "program": "lib/main.dart",
@@ -12,7 +12,7 @@
       ]
     },
     {
-      "name": "Employee Workspace (Debug - Local Emulator)",
+      "name": "ShiftSync (Debug - Local Emulator)",
       "request": "launch",
       "type": "dart",
       "program": "lib/main.dart",
@@ -23,7 +23,7 @@
       ]
     },
     {
-      "name": "Employee Workspace (Debug - USB Device)",
+      "name": "ShiftSync (Debug - USB Device)",
       "request": "launch",
       "type": "dart",
       "program": "lib/main.dart",
@@ -34,7 +34,7 @@
       ]
     },
     {
-      "name": "Employee Workspace (Profile - .env.json)",
+      "name": "ShiftSync (Profile - .env.json)",
       "request": "launch",
       "type": "dart",
       "program": "lib/main.dart",
@@ -44,7 +44,7 @@
       ]
     },
     {
-      "name": "Employee Workspace (Release - .env.json)",
+      "name": "ShiftSync (Release - .env.json)",
       "request": "launch",
       "type": "dart",
       "program": "lib/main.dart",
@@ -52,6 +52,12 @@
       "toolArgs": [
         "--dart-define-from-file=.env.json"
       ]
+    },
+    {
+      "name": "ShiftSync Reference Server (Dart)",
+      "request": "launch",
+      "type": "dart",
+      "program": "server/bin/server.dart"
     }
   ]
 }

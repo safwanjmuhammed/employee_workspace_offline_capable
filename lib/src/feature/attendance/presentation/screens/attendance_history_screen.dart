@@ -1,34 +1,47 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
+import '../../../../common/atom/app_card.dart';
 import '../../../../common/atom/status_chip.dart';
 import '../../../../common/molecule/sync_status_bar.dart';
+import '../../../../common/organism/attendance_record_tile.dart';
 import '../../../../core/clock/company_clock.dart';
-import '../../../dashboard/presentation/providers/workspace_providers.dart';
+import '../../../../core/di/core_providers.dart';
+import '../../../../core/theme/app_tokens.dart';
+import '../../../../core/utils/date_time_formatter.dart';
+import '../../../dashboard/presentation/providers/dashboard_providers.dart';
 import '../../domain/models/attendance.dart';
 
+/// Displays the full merged attendance log alongside the persistent local
+/// synchronization queue (`Pending Sync`, `Synced`, and `Rejected` events).
 class AttendanceHistoryScreen extends ConsumerWidget {
+  /// Creates an [AttendanceHistoryScreen].
   const AttendanceHistoryScreen({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final asyncSnap = ref.watch(workspaceControllerProvider);
+    final asyncState = ref.watch(dashboardControllerProvider);
     final clock = ref.watch(companyClockProvider);
 
-    return asyncSnap.when(
+    return asyncState.when(
       loading: () => const Center(child: CircularProgressIndicator()),
-      error: (err, _) => Center(child: Text(err.toString())),
-      data: (snap) {
+      error: (err, _) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.xl),
+          child: Text(err.toString(), textAlign: TextAlign.center),
+        ),
+      ),
+      data: (dashboardState) {
+        final snap = dashboardState.snapshot;
         return DefaultTabController(
           length: 2,
           child: Column(
             children: [
-              SyncStatusBar(snapshot: snap),
+              SyncStatusBar(state: dashboardState),
               const TabBar(
                 tabs: [
                   Tab(text: 'Attendance Log'),
-                  Tab(text: 'Sync Outbox'),
+                  Tab(text: 'Sync Queue'),
                 ],
               ),
               Expanded(
@@ -53,35 +66,22 @@ class _HistoryList extends StatelessWidget {
   final List<AttendanceRecord> records;
   final CompanyClock clock;
 
-  String _fmt(DateTime? utc) {
-    if (utc == null) return '--:--';
-    return DateFormat('hh:mm a').format(clock.toCompanyTz(utc));
-  }
-
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     if (records.isEmpty) {
-      return const Center(child: Text('No attendance records yet.'));
+      return Center(
+        child: Text(
+          'No attendance records yet.',
+          style: TextStyle(color: c.textSecondary),
+        ),
+      );
     }
     return ListView.builder(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppSpacing.lg),
       itemCount: records.length,
       itemBuilder: (context, index) {
-        final rec = records[index];
-        final syncStatus = rec.checkOutSyncStatus ?? rec.checkInSyncStatus;
-        return Card(
-          margin: const EdgeInsets.only(bottom: 8),
-          child: ListTile(
-            title: Text(
-              rec.date,
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              'In: ${_fmt(rec.checkInAtUtc)}  •  Out: ${_fmt(rec.checkOutAtUtc)}',
-            ),
-            trailing: syncStatus != null ? StatusChip.sync(syncStatus) : null,
-          ),
-        );
+        return AttendanceRecordTile(record: records[index], clock: clock);
       },
     );
   }
@@ -95,60 +95,86 @@ class _OutboxList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final c = context.colors;
     if (events.isEmpty) {
-      return const Center(
-        child: Text('No local check-in/check-out events queued yet.'),
+      return Center(
+        child: Text(
+          'No local check-in or check-out events queued yet.',
+          style: TextStyle(color: c.textSecondary),
+        ),
       );
     }
     return ListView.builder(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(AppSpacing.lg),
       itemCount: events.length,
       itemBuilder: (context, index) {
         final ev = events[index];
-        final timeStr = DateFormat('yyyy-MM-dd hh:mm a')
-            .format(clock.toCompanyTz(ev.occurredAtUtc));
-        return Card(
-          margin: const EdgeInsets.only(bottom: 8),
-          child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${ev.type.label} (${ev.workDate})',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
+        final timeStr = DateTimeFormatter.formatDateTime(
+          ev.occurredAtUtc,
+          clock,
+        );
+        return AppCard(
+          margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${ev.type.label} · ${ev.workDate}',
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: c.textPrimary,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    StatusChip.sync(ev.syncStatus),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text('Captured: $timeStr'),
-                Text(
-                  'ID: ${ev.eventId}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                if (ev.rejectReason != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Rejected: ${ev.rejectReason}',
-                    style: const TextStyle(color: Color(0xFFB91C1C)),
                   ),
-                ] else if (ev.lastError != null &&
-                    ev.syncStatus == SyncStatus.pending) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    'Last attempt (${ev.attempts}): ${ev.lastError}',
-                    style: const TextStyle(color: Color(0xFFD97706)),
-                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  StatusChip.sync(ev.syncStatus),
                 ],
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                'Captured $timeStr',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: c.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Key: ${ev.eventId}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: c.textSecondary,
+                  fontFamily: 'monospace',
+                  fontSize: 11,
+                ),
+              ),
+              if (ev.rejectReason != null) ...[
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  'Rejected: ${ev.rejectReason}',
+                  style: TextStyle(
+                    color: c.danger,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ] else if (ev.lastError != null &&
+                  ev.syncStatus == SyncStatus.pending) ...[
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  'Attempt ${ev.attempts}: ${ev.lastError}',
+                  style: TextStyle(
+                    color: c.warning,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
               ],
-            ),
+            ],
           ),
         );
       },

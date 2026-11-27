@@ -2,25 +2,26 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 
-/// Reports effective connectivity by combining platform [Connectivity] with
-/// the developer "Simulate Offline" toggle.
+/// Abstraction reporting current and reactive network availability.
 abstract interface class ConnectivityService {
+  /// Returns `true` when the device has an active network interface.
   Future<bool> isOnline();
+
+  /// Broadcast stream emitting `true` when connectivity is available and
+  /// `false` when all network interfaces disconnect.
   Stream<bool> get onOnlineChanged;
 }
 
+/// Production [ConnectivityService] backed by `connectivity_plus`.
 class AppConnectivityService implements ConnectivityService {
-  AppConnectivityService({
-    required bool Function() isSimulatedOffline,
-    Connectivity? connectivity,
-  }) : _isSimulatedOffline = isSimulatedOffline,
-       _connectivity = connectivity ?? Connectivity() {
+  /// Creates a connectivity monitor wrapping [connectivity].
+  AppConnectivityService({Connectivity? connectivity})
+      : _connectivity = connectivity ?? Connectivity() {
     _subscription = _connectivity.onConnectivityChanged.listen((results) {
-      _emit(_hasNetwork(results) && !_isSimulatedOffline());
+      _emit(_hasNetwork(results));
     });
   }
 
-  final bool Function() _isSimulatedOffline;
   final Connectivity _connectivity;
   final _controller = StreamController<bool>.broadcast();
   StreamSubscription<List<ConnectivityResult>>? _subscription;
@@ -35,14 +36,8 @@ class AppConnectivityService implements ConnectivityService {
     }
   }
 
-  /// Called by the Dev Panel whenever the simulated-offline switch changes.
-  Future<void> notifySimulationChanged() async {
-    _emit(await isOnline());
-  }
-
   @override
   Future<bool> isOnline() async {
-    if (_isSimulatedOffline()) return false;
     try {
       final results = await _connectivity.checkConnectivity();
       return _hasNetwork(results);
@@ -54,6 +49,7 @@ class AppConnectivityService implements ConnectivityService {
   @override
   Stream<bool> get onOnlineChanged => _controller.stream;
 
+  /// Cancels the platform subscription and closes the broadcast stream.
   void dispose() {
     _subscription?.cancel();
     _controller.close();

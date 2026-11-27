@@ -6,19 +6,24 @@ import '../../domain/repositories/attendance_repository.dart';
 import '../../domain/rules/attendance_rules.dart';
 import '../datasources/outbox_store.dart';
 
+/// SQLite-backed implementation of [AttendanceRepository].
 class AttendanceRepositoryImpl implements AttendanceRepository {
+  /// Creates an [AttendanceRepositoryImpl] reading cached profile/history from
+  /// [cache] and persisting attendance events to [outbox].
   AttendanceRepositoryImpl({
-    required CacheStore cache,
-    required OutboxStore outbox,
-  }) : _cache = cache,
-       _outbox = outbox;
+    required this.cache,
+    required this.outbox,
+  });
 
-  final CacheStore _cache;
-  final OutboxStore _outbox;
+  /// Read-through JSON cache store.
+  final CacheStore cache;
+
+  /// Ordered attendance outbox store.
+  final OutboxStore outbox;
 
   @override
   Future<OfficeConfig> getOfficeConfig() async {
-    final cachedEmployee = await _cache.readEmployee();
+    final cachedEmployee = await cache.readEmployee();
     return cachedEmployee?.value.office ??
         const OfficeConfig(
           name: 'Office',
@@ -30,8 +35,8 @@ class AttendanceRepositoryImpl implements AttendanceRepository {
 
   @override
   Future<TodayAttendanceStatus> getTodayStatus(String workDate) async {
-    final cachedHistory = await _cache.readAttendanceHistory();
-    final outboxEvents = await _outbox.getAllEvents();
+    final cachedHistory = await cache.readAttendanceHistory();
+    final outboxEvents = await outbox.getAllEvents();
     final merged = AttendanceRules.mergeHistoryWithOutbox(
       serverRecords: cachedHistory?.value ?? const [],
       outboxEvents: outboxEvents,
@@ -42,6 +47,6 @@ class AttendanceRepositoryImpl implements AttendanceRepository {
 
   @override
   Future<AttendanceEvent> enqueueEvent(AttendanceEvent event) {
-    return _outbox.enqueue(event);
+    return outbox.enqueue(event);
   }
 }

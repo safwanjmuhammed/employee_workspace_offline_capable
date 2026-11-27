@@ -8,18 +8,36 @@ import '../models/attendance.dart';
 import '../repositories/attendance_repository.dart';
 import '../rules/attendance_rules.dart';
 
+/// Enumerated outcomes returned by [AttendanceService.performAction].
 enum AttendanceActionOutcome {
+  /// Event was persisted locally and synchronization was attempted.
   success,
+
+  /// Rejected locally by [AttendanceRules.validateAction] or unique constraint.
   ruleRejected,
+
+  /// User denied location permission.
   permissionDenied,
+
+  /// User permanently denied location permission; OS app settings needed.
   permissionPermanentlyDenied,
+
+  /// Device GPS / location service is disabled.
   locationServiceDisabled,
+
+  /// Location fix could not be acquired.
   locationUnavailable,
+
+  /// Current position lies outside the office geofence radius.
   outsideGeofence,
+
+  /// Another attendance action is already executing.
   alreadyInFlight,
 }
 
+/// Structured result of an attendance check-in or check-out attempt.
 class AttendanceActionResult {
+  /// Creates an attendance action result.
   const AttendanceActionResult({
     required this.outcome,
     this.message,
@@ -27,17 +45,30 @@ class AttendanceActionResult {
     this.syncSummary,
   });
 
+  /// Categorized outcome for UI feedback handling.
   final AttendanceActionOutcome outcome;
+
+  /// Human-readable status or error message.
   final String? message;
+
+  /// Persisted outbox event when [outcome] is [AttendanceActionOutcome.success].
   final AttendanceEvent? event;
+
+  /// Summary of the best-effort sync pass triggered after enqueueing.
   final SyncSummary? syncSummary;
 
+  /// Whether the attendance event was recorded successfully.
   bool get isSuccess => outcome == AttendanceActionOutcome.success;
 }
 
-/// Application use case that orchestrates attendance validation, location
-/// verification, local outbox persistence, and synchronization.
+/// Application use case coordinating attendance validation, geofence
+/// verification, local outbox persistence, and best-effort synchronization.
+///
+/// Every valid action follows a single local-first write path: persist to the
+/// SQLite outbox first with a client-generated UUID `eventId`, then trigger
+/// [SyncEngine.syncPending].
 class AttendanceService {
+  /// Creates an [AttendanceService] with injected domain and core collaborators.
   AttendanceService({
     required this.clock,
     required this.locationService,
@@ -46,14 +77,22 @@ class AttendanceService {
     Uuid? uuid,
   }) : _uuid = uuid ?? const Uuid();
 
+  /// Company-timezone clock.
   final CompanyClock clock;
-  final LocationService locationService;
-  final AttendanceRepository repository;
-  final SyncEngine<AttendanceEvent> syncEngine;
-  final Uuid _uuid;
 
+  /// Platform GPS location service.
+  final LocationService locationService;
+
+  /// Attendance persistence contract.
+  final AttendanceRepository repository;
+
+  /// Ordered FIFO sync engine.
+  final SyncEngine<AttendanceEvent> syncEngine;
+
+  final Uuid _uuid;
   bool _inFlight = false;
 
+  /// Validates and records a check-in or check-out [type].
   Future<AttendanceActionResult> performAction(AttendanceEventType type) async {
     if (_inFlight) {
       return const AttendanceActionResult(
@@ -79,10 +118,7 @@ class AttendanceService {
         );
       }
 
-      final locResult = await locationService.getCurrentLocation(
-        officeLat: office.latitude,
-        officeLng: office.longitude,
-      );
+      final locResult = await locationService.getCurrentLocation();
 
       switch (locResult) {
         case LocationPermissionDenied():
@@ -95,13 +131,13 @@ class AttendanceService {
           return const AttendanceActionResult(
             outcome: AttendanceActionOutcome.permissionPermanentlyDenied,
             message:
-                'Location permission is permanently denied. Please enable it in App Settings.',
+                'Location permission is permanently denied. Enable it in App Settings.',
           );
         case LocationServiceDisabled():
           return const AttendanceActionResult(
             outcome: AttendanceActionOutcome.locationServiceDisabled,
             message:
-                'Location services are turned off. Please enable GPS to continue.',
+                'Location services are turned off. Enable GPS to continue.',
           );
         case LocationUnavailable(:final reason):
           return AttendanceActionResult(

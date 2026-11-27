@@ -3,7 +3,10 @@
     "editor.defaultFormatter": "Dart-Code.dart-code",
     "editor.formatOnSave": true,
     "editor.tabSize": 2,
-    "editor.rulers": [80]
+    "editor.rulers": [
+      80
+    ]
   },
-  "dart.previewFlutterUiGuides": true
+  "dart.previewFlutterUiGuides": true,
+  "dart.flutterSdkPath": ".fvm/versions/3.47.9"
 }

@@ -2,19 +2,35 @@ import 'package:intl/intl.dart';
 import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
-/// Provides "now" and "today" in the configured company timezone.
+/// Clock abstraction operating in the organization's configured timezone.
 ///
-/// Injected via Riverpod so tests can freeze or shift time deterministically.
+/// Injecting [CompanyClock] decouples business rules from the device's local
+/// timezone and allows tests to supply deterministic instants.
 abstract interface class CompanyClock {
+  /// Returns the current instant in UTC.
   DateTime nowUtc();
+
+  /// Returns the current wall-clock time in [timezoneName].
   DateTime nowInCompanyTz();
+
+  /// Returns today's workday date formatted as `yyyy-MM-dd` in [timezoneName].
   String todayWorkDate();
+
+  /// Converts a UTC instant to its workday date (`yyyy-MM-dd`) in
+  /// [timezoneName].
   String toWorkDate(DateTime utcInstant);
+
+  /// Converts [utcInstant] into [timezoneName].
   DateTime toCompanyTz(DateTime utcInstant);
+
+  /// The IANA timezone name (e.g. `Asia/Kolkata`).
   String get timezoneName;
 }
 
+/// Production [CompanyClock] backed by the IANA timezone database.
 class SystemCompanyClock implements CompanyClock {
+  /// Creates a clock for [timezoneName] with an optional [nowProvider] for
+  /// deterministic testing.
   SystemCompanyClock({
     required this.timezoneName,
     DateTime Function()? nowProvider,
@@ -25,6 +41,7 @@ class SystemCompanyClock implements CompanyClock {
 
   static bool _initialized = false;
 
+  /// Loads the bundled IANA timezone database once per isolate.
   static void ensureTimezoneInitialized() {
     if (!_initialized) {
       tz_data.initializeTimeZones();

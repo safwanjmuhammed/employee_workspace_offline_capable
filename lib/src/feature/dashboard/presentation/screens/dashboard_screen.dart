@@ -1,74 +1,55 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
-import '../../../../common/atom/status_chip.dart';
+import '../../../../common/atom/app_card.dart';
+import '../../../../common/molecule/stat_card.dart';
 import '../../../../common/molecule/sync_status_bar.dart';
+import '../../../../common/organism/attendance_record_tile.dart';
+import '../../../../common/organism/today_attendance_card.dart';
 import '../../../../core/clock/company_clock.dart';
+import '../../../../core/di/core_providers.dart';
+import '../../../../core/theme/app_tokens.dart';
+import '../../../../core/utils/date_time_formatter.dart';
 import '../../../attendance/domain/models/attendance.dart';
+import '../../../attendance/domain/rules/attendance_rules.dart';
 import '../../../attendance/domain/usecases/attendance_service.dart';
-import '../../domain/models/dashboard_snapshot.dart';
-import '../providers/workspace_providers.dart';
+import '../../domain/models/employee.dart';
+import '../providers/dashboard_providers.dart';
 
-class DashboardScreen extends ConsumerStatefulWidget {
+/// Primary dashboard displaying employee identity, today's shift controls,
+/// offline attendance metrics, and the latest five attendance records.
+class DashboardScreen extends ConsumerWidget {
+  /// Creates a [DashboardScreen].
   const DashboardScreen({super.key, required this.onOpenHistory});
 
+  /// Navigates to the full attendance history and sync queue tab.
   final VoidCallback onOpenHistory;
 
-  @override
-  ConsumerState<DashboardScreen> createState() => _DashboardScreenState();
-}
-
-class _DashboardScreenState extends ConsumerState<DashboardScreen> {
-  bool _actionBusy = false;
-  Timer? _ticker;
-  DateTime _nowUtc = DateTime.now().toUtc();
-
-  @override
-  void initState() {
-    super.initState();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) {
-        setState(() {
-          _nowUtc = ref.read(companyClockProvider).nowUtc();
-        });
-      }
-    });
+  Future<void> _handleAttendance(
+    BuildContext context,
+    WidgetRef ref,
+    AttendanceEventType type,
+  ) async {
+    final result = await ref
+        .read(dashboardControllerProvider.notifier)
+        .performAttendanceAction(type);
+    if (!context.mounted) return;
+    _showActionFeedback(context, ref, result);
   }
 
-  @override
-  void dispose() {
-    _ticker?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _handleAttendance(AttendanceEventType type) async {
-    if (_actionBusy) return;
-    setState(() => _actionBusy = true);
-    try {
-      final result = await ref
-          .read(workspaceControllerProvider.notifier)
-          .performAttendanceAction(type);
-      if (!mounted) return;
-      _showActionFeedback(result);
-    } finally {
-      if (mounted) setState(() => _actionBusy = false);
-    }
-  }
-
-  void _showActionFeedback(AttendanceActionResult result) {
-    final msg = result.message ?? 'Done';
+  void _showActionFeedback(
+    BuildContext context,
+    WidgetRef ref,
+    AttendanceActionResult result,
+  ) {
+    final message = result.message ?? 'Done';
     if (result.outcome == AttendanceActionOutcome.permissionPermanentlyDenied) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(msg),
+          content: Text(message),
           action: SnackBarAction(
             label: 'Settings',
-            onPressed: () {
-              ref.read(locationServiceProvider).openAppSettings();
-            },
+            onPressed: () => ref.read(locationServiceProvider).openAppSettings(),
           ),
         ),
       );
@@ -78,134 +59,158 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     if (result.outcome == AttendanceActionOutcome.locationServiceDisabled) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(msg),
+          content: Text(message),
           action: SnackBarAction(
             label: 'Enable GPS',
-            onPressed: () {
-              ref.read(locationServiceProvider).openLocationSettings();
-            },
+            onPressed: () =>
+                ref.read(locationServiceProvider).openLocationSettings(),
           ),
         ),
       );
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
-  Widget build(BuildContext context) {
-    final asyncSnap = ref.watch(workspaceControllerProvider);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final asyncState = ref.watch(dashboardControllerProvider);
     final clock = ref.watch(companyClockProvider);
 
-    return asyncSnap.when(
-      loading: () => const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(height: 16),
-              Text('Loading employee workspace...'),
-            ],
-          ),
-        ),
+    return asyncState.when(
+      loading: () => _LoadingView(colors: context.colors),
+      error: (err, _) => _ErrorView(
+        message: err.toString(),
+        onRetry: () => ref.read(dashboardControllerProvider.notifier).refresh(),
       ),
-      error: (err, _) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.cloud_off, size: 48, color: Colors.redAccent),
-              const SizedBox(height: 12),
-              Text(
-                'Unable to load workspace',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                err.toString(),
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () =>
-                    ref.read(workspaceControllerProvider.notifier).refresh(),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
-              ),
-            ],
-          ),
-        ),
+      data: (dashboardState) => _DashboardContent(
+        state: dashboardState,
+        clock: clock,
+        onRefresh: () =>
+            ref.read(dashboardControllerProvider.notifier).refresh(),
+        onOpenHistory: onOpenHistory,
+        onCheckIn: () =>
+            _handleAttendance(context, ref, AttendanceEventType.checkIn),
+        onCheckOut: () =>
+            _handleAttendance(context, ref, AttendanceEventType.checkOut),
       ),
-      data: (snap) => _buildContent(context, snap, clock),
     );
   }
+}
 
-  Widget _buildContent(
-    BuildContext context,
-    WorkspaceSnapshot snap,
-    CompanyClock clock,
-  ) {
+class _DashboardContent extends StatelessWidget {
+  const _DashboardContent({
+    required this.state,
+    required this.clock,
+    required this.onRefresh,
+    required this.onOpenHistory,
+    required this.onCheckIn,
+    required this.onCheckOut,
+  });
+
+  final DashboardState state;
+  final CompanyClock clock;
+  final Future<void> Function() onRefresh;
+  final VoidCallback onOpenHistory;
+  final VoidCallback onCheckIn;
+  final VoidCallback onCheckOut;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final snap = state.snapshot;
     final todayDate = clock.todayWorkDate();
     final todayRecord = snap.todayRecord(todayDate);
     final todayStatus =
         todayRecord?.todayStatus ?? TodayAttendanceStatus.notCheckedIn;
-    final elapsed = todayRecord?.elapsedDuration(_nowUtc);
+    final stats = AttendanceRules.computeStats(snap.mergedRecords);
 
     return Column(
       children: [
-        SyncStatusBar(snapshot: snap),
+        SyncStatusBar(state: state),
         Expanded(
           child: RefreshIndicator(
-            onRefresh: () =>
-                ref.read(workspaceControllerProvider.notifier).refresh(),
+            onRefresh: onRefresh,
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(AppSpacing.lg),
               children: [
-                _EmployeeHeaderCard(snap: snap),
-                const SizedBox(height: 12),
-                _TodayAttendanceCard(
+                _EmployeeHeaderCard(employee: snap.employee),
+                const SizedBox(height: AppSpacing.md),
+                TodayAttendanceCard(
                   todayStatus: todayStatus,
                   todayRecord: todayRecord,
-                  elapsed: elapsed,
+                  officeName: snap.employee.office.name,
+                  geofenceRadiusMeters: snap.employee.office.radiusMeters,
                   clock: clock,
-                  actionBusy: _actionBusy,
-                  onCheckIn: () =>
-                      _handleAttendance(AttendanceEventType.checkIn),
-                  onCheckOut: () =>
-                      _handleAttendance(AttendanceEventType.checkOut),
+                  isBusy: state.isRecordingAttendance,
+                  onCheckIn: onCheckIn,
+                  onCheckOut: onCheckOut,
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: AppSpacing.md),
+                Row(
+                  children: [
+                    Expanded(
+                      child: StatCard(
+                        icon: Icons.calendar_today_outlined,
+                        label: 'Days Logged',
+                        value: '${stats.daysRecorded}',
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: StatCard(
+                        icon: Icons.timelapse_rounded,
+                        label: 'Avg Shift',
+                        value: DateTimeFormatter.formatHoursMinutes(
+                          stats.averageShiftDuration,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: StatCard(
+                        icon: snap.pendingCount > 0
+                            ? Icons.sync_problem_rounded
+                            : Icons.cloud_done_outlined,
+                        label: 'Sync Queue',
+                        value: '${snap.pendingCount}',
+                        accentColor:
+                            snap.pendingCount > 0 ? c.warning : c.success,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.xl),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'Latest Attendance',
-                      style: Theme.of(context).textTheme.titleMedium,
+                      'Recent Activity',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: c.textPrimary,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     TextButton(
-                      onPressed: widget.onOpenHistory,
+                      onPressed: onOpenHistory,
                       child: const Text('View All'),
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: AppSpacing.xs),
                 if (snap.latestFiveRecords.isEmpty)
-                  const Card(
-                    child: Padding(
-                      padding: EdgeInsets.all(20),
-                      child: Center(
-                        child: Text('No attendance records available yet.'),
+                  AppCard(
+                    child: Center(
+                      child: Text(
+                        'No attendance records yet.',
+                        style: TextStyle(color: c.textSecondary),
                       ),
                     ),
                   )
                 else
                   ...snap.latestFiveRecords.map(
-                    (rec) => _AttendanceRecordTile(record: rec, clock: clock),
+                    (rec) => AttendanceRecordTile(record: rec, clock: clock),
                   ),
               ],
             ),
@@ -217,182 +222,94 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 }
 
 class _EmployeeHeaderCard extends StatelessWidget {
-  const _EmployeeHeaderCard({required this.snap});
-  final WorkspaceSnapshot snap;
+  const _EmployeeHeaderCard({required this.employee});
+
+  final Employee employee;
 
   @override
   Widget build(BuildContext context) {
-    final emp = snap.employee;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            CircleAvatar(
-              radius: 24,
-              child: Text(
-                emp.name.isNotEmpty ? emp.name[0].toUpperCase() : 'E',
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
+    final c = context.colors;
+    final initials = employee.name
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((s) => s.isNotEmpty)
+        .take(2)
+        .map((s) => s[0].toUpperCase())
+        .join();
+
+    return AppCard(
+      child: Row(
+        children: [
+          Container(
+            width: 46,
+            height: 46,
+            decoration: BoxDecoration(
+              color: c.accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(AppRadius.md),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              initials.isEmpty ? 'E' : initials,
+              style: TextStyle(
+                color: c.accent,
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  employee.name,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: c.textPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
+                const SizedBox(height: 2),
+                Text(
+                  '${employee.id} · ${employee.department}',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: c.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${employee.companyName} · ${employee.companyTimezone}',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: c.textSecondary,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    emp.name,
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${emp.id} • ${emp.department}',
-                    style: Theme.of(context).textTheme.bodyMedium
-                        ?.copyWith(color: Colors.grey.shade700),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    '${emp.office.name} (${emp.companyTimezone})',
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(color: Colors.grey.shade600),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _TodayAttendanceCard extends StatelessWidget {
-  const _TodayAttendanceCard({
-    required this.todayStatus,
-    required this.todayRecord,
-    required this.elapsed,
-    required this.clock,
-    required this.actionBusy,
-    required this.onCheckIn,
-    required this.onCheckOut,
-  });
+class _LoadingView extends StatelessWidget {
+  const _LoadingView({required this.colors});
 
-  final TodayAttendanceStatus todayStatus;
-  final AttendanceRecord? todayRecord;
-  final Duration? elapsed;
-  final CompanyClock clock;
-  final bool actionBusy;
-  final VoidCallback onCheckIn;
-  final VoidCallback onCheckOut;
-
-  String _formatTime(DateTime? utc) {
-    if (utc == null) return '--:--';
-    return DateFormat('hh:mm a').format(clock.toCompanyTz(utc));
-  }
-
-  String _formatDuration(Duration? d) {
-    if (d == null) return '00h 00m 00s';
-    final h = d.inHours.toString().padLeft(2, '0');
-    final m = (d.inMinutes % 60).toString().padLeft(2, '0');
-    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
-    return '${h}h ${m}m ${s}s';
-  }
+  final AppColorTokens colors;
 
   @override
   Widget build(BuildContext context) {
-    final canCheckIn = todayStatus == TodayAttendanceStatus.notCheckedIn;
-    final canCheckOut = todayStatus == TodayAttendanceStatus.checkedIn;
-
-    return Card(
+    return Center(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(AppSpacing.xl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Today's Attendance title and status chip
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    "Today's Attendance",
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                StatusChip.today(todayStatus),
-              ],
-            ),
-
-            const SizedBox(height: 14),
-            // Check-in and Check-out columns
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: _MetricColumn(
-                    label: 'Check-In',
-                    value: _formatTime(todayRecord?.checkInAtUtc),
-                    syncStatus: todayRecord?.checkInSyncStatus,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _MetricColumn(
-                    label: 'Check-Out',
-                    value: _formatTime(todayRecord?.checkOutAtUtc),
-                    syncStatus: todayRecord?.checkOutSyncStatus,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _MetricColumn(
-                    label: 'Elapsed',
-                    value: _formatDuration(elapsed),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            // Attendance toggle button
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: actionBusy
-                    ? null
-                    : canCheckIn
-                    ? onCheckIn
-                    : canCheckOut
-                    ? onCheckOut
-                    : null,
-                icon: actionBusy
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : Icon(
-                        canCheckIn
-                            ? Icons.login
-                            : canCheckOut
-                            ? Icons.logout
-                            : Icons.check_circle,
-                      ),
-                label: Text(
-                  canCheckIn
-                      ? 'Check In'
-                      : canCheckOut
-                      ? 'Check Out'
-                      : 'Completed for Today',
-                ),
-              ),
+            const CircularProgressIndicator(),
+            const SizedBox(height: AppSpacing.lg),
+            Text(
+              'Loading dashboard...',
+              style: TextStyle(color: colors.textSecondary),
             ),
           ],
         ),
@@ -401,73 +318,49 @@ class _TodayAttendanceCard extends StatelessWidget {
   }
 }
 
-class _MetricColumn extends StatelessWidget {
-  const _MetricColumn({
-    required this.label,
-    required this.value,
-    this.syncStatus,
-  });
+class _ErrorView extends StatelessWidget {
+  const _ErrorView({required this.message, required this.onRetry});
 
-  final String label;
-  final String value;
-  final SyncStatus? syncStatus;
+  final String message;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          overflow: TextOverflow.ellipsis,
-          maxLines: 2,
-          label,
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: Colors.grey.shade600),
+    final c = context.colors;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.xl),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.cloud_off_rounded, size: 48, color: c.danger),
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              'Unable to load dashboard',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: c.textPrimary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: c.textSecondary,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            SizedBox(
+              width: 160,
+              child: FilledButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Retry'),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 4),
-        Text(
-          value,
-          style: Theme.of(context).textTheme.titleSmall
-              ?.copyWith(fontWeight: FontWeight.bold),
-        ),
-        if (syncStatus != null) ...[
-          const SizedBox(height: 4),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: StatusChip.sync(syncStatus!),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _AttendanceRecordTile extends StatelessWidget {
-  const _AttendanceRecordTile({required this.record, required this.clock});
-
-  final AttendanceRecord record;
-  final CompanyClock clock;
-
-  String _fmt(DateTime? utc) {
-    if (utc == null) return '--:--';
-    return DateFormat('hh:mm a').format(clock.toCompanyTz(utc));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final syncStatus = record.checkOutSyncStatus ?? record.checkInSyncStatus;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        title: Text(
-          record.date,
-          style: const TextStyle(fontWeight: FontWeight.w600),
-        ),
-        subtitle: Text(
-          'In: ${_fmt(record.checkInAtUtc)}  •  Out: ${_fmt(record.checkOutAtUtc)}',
-        ),
-        trailing: syncStatus != null ? StatusChip.sync(syncStatus) : null,
       ),
     );
   }

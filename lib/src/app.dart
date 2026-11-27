@@ -1,23 +1,25 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/theme/app_theme.dart';
+import 'core/theme/theme_controller.dart';
 import 'feature/dashboard/presentation/screens/home_shell.dart';
 
-class EmployeeWorkspaceApp extends StatelessWidget {
-  const EmployeeWorkspaceApp({super.key});
+/// Root widget for the ShiftSync offline-first attendance application.
+class ShiftSyncApp extends ConsumerWidget {
+  /// Creates the [ShiftSyncApp].
+  const ShiftSyncApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeMode = ref.watch(themeModeProvider);
+
     return MaterialApp(
-      title: 'Employee Workspace',
+      title: 'ShiftSync',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorSchemeSeed: const Color(0xFF1D4ED8),
-        cardTheme: const CardThemeData(
-          elevation: 0.5,
-          margin: EdgeInsets.zero,
-        ),
-      ),
+      theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: themeMode,
       home: const HomeShell(),
     );
   }

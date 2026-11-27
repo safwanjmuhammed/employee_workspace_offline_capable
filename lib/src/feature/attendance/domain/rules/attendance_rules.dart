@@ -1,19 +1,46 @@
 import '../../../../core/location/geo.dart';
 import '../models/attendance.dart';
 
+/// Outcome of evaluating a pure domain validation rule.
 class RuleResult {
+  /// Indicates that the rule passed.
   const RuleResult.ok()
       : isValid = true,
         errorMessage = null;
 
+  /// Indicates that the rule failed with a user-facing [errorMessage].
   const RuleResult.fail(this.errorMessage) : isValid = false;
 
+  /// `true` when the rule is satisfied.
   final bool isValid;
+
+  /// Human-readable reason for failure, or `null` when [isValid] is `true`.
   final String? errorMessage;
 }
 
-/// Pure, side-effect-free attendance business rules.
+/// Pure aggregate statistics computed from locally available attendance
+/// records without requiring network access.
+class AttendanceStats {
+  /// Creates an attendance metrics snapshot.
+  const AttendanceStats({
+    required this.daysRecorded,
+    required this.completedShifts,
+    required this.averageShiftDuration,
+  });
+
+  /// Total distinct workdays containing at least a check-in.
+  final int daysRecorded;
+
+  /// Number of shifts having both check-in and check-out timestamps.
+  final int completedShifts;
+
+  /// Average duration across [completedShifts], or [Duration.zero] if none.
+  final Duration averageShiftDuration;
+}
+
+/// Pure, side-effect-free attendance domain policies.
 abstract final class AttendanceRules {
+  /// Validates whether [type] is permitted given today's [currentStatus].
   static RuleResult validateAction({
     required AttendanceEventType type,
     required TodayAttendanceStatus currentStatus,
@@ -43,6 +70,7 @@ abstract final class AttendanceRules {
     }
   }
 
+  /// Validates that [distanceMeters] lies within [radiusMeters] of the office.
   static RuleResult validateGeofence({
     required double distanceMeters,
     required double radiusMeters,
@@ -57,9 +85,11 @@ abstract final class AttendanceRules {
     );
   }
 
-  /// Merges server-provided attendance records with local outbox events so
-  /// pending and recently synced local actions appear immediately in today's
-  /// summary and history.
+  /// Reconciles server-confirmed [serverRecords] with local [outboxEvents].
+  ///
+  /// Non-rejected outbox events are applied chronologically (`seq ASC`) over
+  /// server records so pending and recently synced local taps appear
+  /// immediately in today's summary and history.
   static List<AttendanceRecord> mergeHistoryWithOutbox({
     required List<AttendanceRecord> serverRecords,
     required List<AttendanceEvent> outboxEvents,
@@ -68,7 +98,6 @@ abstract final class AttendanceRules {
       for (final rec in serverRecords) rec.date: rec,
     };
 
-    // Process outbox in chronological sequence order.
     final ordered = [...outboxEvents]
       ..sort((a, b) => (a.seq ?? 0).compareTo(b.seq ?? 0));
 
@@ -99,5 +128,35 @@ abstract final class AttendanceRules {
     final merged = byDate.values.toList()
       ..sort((a, b) => b.date.compareTo(a.date));
     return merged;
+  }
+
+  /// Computes offline-ready summary statistics from merged [records].
+  static AttendanceStats computeStats(List<AttendanceRecord> records) {
+    var daysRecorded = 0;
+    var completedShifts = 0;
+    var totalSeconds = 0;
+
+    for (final record in records) {
+      if (record.checkInAtUtc != null) {
+        daysRecorded++;
+      }
+      if (record.checkInAtUtc != null && record.checkOutAtUtc != null) {
+        final diff = record.checkOutAtUtc!.difference(record.checkInAtUtc!);
+        if (!diff.isNegative) {
+          completedShifts++;
+          totalSeconds += diff.inSeconds;
+        }
+      }
+    }
+
+    final avg = completedShifts == 0
+        ? Duration.zero
+        : Duration(seconds: totalSeconds ~/ completedShifts);
+
+    return AttendanceStats(
+      daysRecorded: daysRecorded,
+      completedShifts: completedShifts,
+      averageShiftDuration: avg,
+    );
   }
 }

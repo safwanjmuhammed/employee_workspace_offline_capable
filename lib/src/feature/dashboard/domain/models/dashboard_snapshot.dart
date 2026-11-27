@@ -1,8 +1,11 @@
 import '../../../attendance/domain/models/attendance.dart';
 import 'employee.dart';
 
-class WorkspaceSnapshot {
-  const WorkspaceSnapshot({
+/// Immutable read model combining employee profile, merged attendance history,
+/// local outbox events, and connectivity metadata from SQLite.
+class DashboardSnapshot {
+  /// Creates a [DashboardSnapshot].
+  const DashboardSnapshot({
     required this.employee,
     required this.mergedRecords,
     required this.outboxEvents,

@@ -11,7 +11,14 @@ import '../../domain/repositories/dashboard_repository.dart';
 import '../datasources/cache_store.dart';
 import '../datasources/dashboard_remote_datasource.dart';
 
+/// Offline-first [DashboardRepository] enforcing SQLite as the single source
+/// of truth for all UI reads.
+///
+/// Remote responses are persisted into [cache] first, and every emitted
+/// [DashboardSnapshot] is reconstructed via [loadCachedSnapshot] so cached
+/// server records and local [outbox] events are always reconciled identically.
 class DashboardRepositoryImpl implements DashboardRepository {
+  /// Creates a [DashboardRepositoryImpl].
   DashboardRepositoryImpl({
     required this.clock,
     required this.dashboardRemote,
@@ -21,15 +28,26 @@ class DashboardRepositoryImpl implements DashboardRepository {
     required this.connectivity,
   });
 
+  /// Company-timezone clock.
   final CompanyClock clock;
+
+  /// Remote employee profile endpoint.
   final DashboardRemoteDataSource dashboardRemote;
+
+  /// Remote attendance history endpoint.
   final AttendanceRemoteDataSource attendanceRemote;
+
+  /// SQLite read-through cache store.
   final CacheStore cache;
+
+  /// SQLite FIFO attendance outbox.
   final OutboxStore outbox;
+
+  /// Network connectivity monitor.
   final ConnectivityService connectivity;
 
   @override
-  Future<WorkspaceSnapshot?> loadCachedSnapshot({
+  Future<DashboardSnapshot?> loadCachedSnapshot({
     bool isOffline = false,
     String? remoteError,
   }) async {
@@ -44,7 +62,7 @@ class DashboardRepositoryImpl implements DashboardRepository {
       outboxEvents: events,
     );
 
-    return WorkspaceSnapshot(
+    return DashboardSnapshot(
       employee: emp.value,
       mergedRecords: merged,
       outboxEvents: events,
@@ -55,14 +73,14 @@ class DashboardRepositoryImpl implements DashboardRepository {
   }
 
   @override
-  Future<WorkspaceSnapshot> refreshFromRemote() async {
+  Future<DashboardSnapshot> refreshFromRemote() async {
     final online = await connectivity.isOnline();
     if (!online) {
       final cached = await loadCachedSnapshot(isOffline: true);
       if (cached != null) return cached;
       throw const ApiException(
         kind: ApiErrorKind.offline,
-        message: 'You are offline and no cached workspace data is available yet.',
+        message: 'You are offline and no cached attendance data is available yet.',
       );
     }
 
@@ -85,19 +103,8 @@ class DashboardRepositoryImpl implements DashboardRepository {
         cache.saveAttendanceHistory(records, nowUtc),
       ]);
 
-      final events = await outbox.getAllEvents();
-      final merged = AttendanceRules.mergeHistoryWithOutbox(
-        serverRecords: records,
-        outboxEvents: events,
-      );
-
-      return WorkspaceSnapshot(
-        employee: employee,
-        mergedRecords: merged,
-        outboxEvents: events,
-        lastUpdatedUtc: nowUtc,
-        isOffline: false,
-      );
+      // Strict SSOT: always build the UI snapshot back from SQLite.
+      return (await loadCachedSnapshot(isOffline: false))!;
     } on ApiException catch (e) {
       final cached = await loadCachedSnapshot(
         isOffline:

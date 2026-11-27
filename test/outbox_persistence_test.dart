@@ -5,8 +5,6 @@ import 'package:dio/dio.dart';
 import 'package:employee_workspace_offline_capable/src/core/clock/company_clock.dart';
 import 'package:employee_workspace_offline_capable/src/core/db/app_database.dart';
 import 'package:employee_workspace_offline_capable/src/core/dio_api_service/api_service.dart';
-import 'package:employee_workspace_offline_capable/src/core/location/location_service.dart';
-import 'package:employee_workspace_offline_capable/src/core/network/connectivity_service.dart';
 import 'package:employee_workspace_offline_capable/src/core/sync/sync_engine.dart';
 import 'package:employee_workspace_offline_capable/src/feature/attendance/data/datasources/attendance_remote_datasource.dart';
 import 'package:employee_workspace_offline_capable/src/feature/attendance/data/datasources/outbox_store.dart';
@@ -18,16 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-class _FakeConnectivity implements ConnectivityService {
-  _FakeConnectivity(this.online);
-  bool online;
-
-  @override
-  Future<bool> isOnline() async => online;
-
-  @override
-  Stream<bool> get onOnlineChanged => const Stream.empty();
-}
+import 'helpers/test_fakes.dart';
 
 class _OrderedRecordingAdapter implements HttpClientAdapter {
   _OrderedRecordingAdapter({this.statusToReturn = 201});
@@ -51,6 +40,19 @@ class _OrderedRecordingAdapter implements HttpClientAdapter {
           'message': 'Attendance already recorded on server.',
         }),
         409,
+        headers: {
+          Headers.contentTypeHeader: ['application/json'],
+        },
+      );
+    }
+
+    if (statusToReturn == 500) {
+      return ResponseBody.fromString(
+        jsonEncode({
+          'code': 'SERVER_ERROR',
+          'message': 'Temporary internal server error.',
+        }),
+        500,
         headers: {
           Headers.contentTypeHeader: ['application/json'],
         },
@@ -81,7 +83,7 @@ void main() {
   late String dbPath;
 
   setUp(() async {
-    tempDir = await Directory.systemTemp.createTemp('emp_persist_test_');
+    tempDir = await Directory.systemTemp.createTemp('shiftsync_persist_test_');
     dbPath = p.join(tempDir.path, 'persist.db');
   });
 
@@ -95,9 +97,9 @@ void main() {
       () async {
     final clock = SystemCompanyClock(
       timezoneName: 'Asia/Kolkata',
-      nowProvider: () => DateTime.utc(2026, 11, 19, 4, 0),
+      nowProvider: () => DateTime.utc(2026, 11, 27, 4, 0),
     );
-    final offline = _FakeConnectivity(false);
+    final offline = FakeConnectivityService(initialOnline: false);
 
     // Session 1: create check-in and check-out while offline, then close DB.
     final db1 = await AppDatabase.open(
@@ -108,9 +110,7 @@ void main() {
     final outbox1 = OutboxStore(db1);
     final service1 = AttendanceService(
       clock: clock,
-      locationService: ConfigurableLocationService(
-        modeProvider: () => LocationSimulationMode.insideOffice,
-      ),
+      locationService: FakeLocationService(),
       repository: AttendanceRepositoryImpl(
         cache: CacheStore(db1),
         outbox: outbox1,
@@ -127,11 +127,14 @@ void main() {
       ),
     );
 
-    expect((await service1.performAction(AttendanceEventType.checkIn)).isSuccess,
-        isTrue);
     expect(
-        (await service1.performAction(AttendanceEventType.checkOut)).isSuccess,
-        isTrue);
+      (await service1.performAction(AttendanceEventType.checkIn)).isSuccess,
+      isTrue,
+    );
+    expect(
+      (await service1.performAction(AttendanceEventType.checkOut)).isSuccess,
+      isTrue,
+    );
     await db1.close();
 
     // Session 2: reopen DB from disk, come online, and sync.
@@ -143,6 +146,7 @@ void main() {
     expect(await outbox2.pendingCount(), 2);
 
     final adapter2 = _OrderedRecordingAdapter();
+    final online = FakeConnectivityService(initialOnline: true);
     final sync2 = SyncEngine<AttendanceEvent>(
       outbox: outbox2,
       transport: AttendanceRemoteDataSource(
@@ -151,7 +155,7 @@ void main() {
             ..httpClientAdapter = adapter2,
         ),
       ),
-      connectivity: _FakeConnectivity(true),
+      connectivity: online,
     );
 
     final summary = await sync2.syncPending();
@@ -162,6 +166,8 @@ void main() {
     final all = await outbox2.getAllEvents();
     expect(all.every((e) => e.syncStatus == SyncStatus.synced), isTrue);
     await db2.close();
+    offline.dispose();
+    online.dispose();
   });
 
   test('409 conflict marks outbox event as rejected', () async {
@@ -174,17 +180,18 @@ void main() {
       AttendanceEvent(
         eventId: 'ev-409',
         type: AttendanceEventType.checkIn,
-        workDate: '2026-11-19',
-        occurredAtUtc: DateTime.utc(2026, 11, 19, 4, 0),
+        workDate: '2026-11-27',
+        occurredAtUtc: DateTime.utc(2026, 11, 27, 4, 0),
         latitude: 10.0101,
         longitude: 76.3637,
         accuracyMeters: 10,
         syncStatus: SyncStatus.pending,
-        createdAtUtc: DateTime.utc(2026, 11, 19, 4, 0),
+        createdAtUtc: DateTime.utc(2026, 11, 27, 4, 0),
       ),
     );
 
     final adapter = _OrderedRecordingAdapter(statusToReturn: 409);
+    final online = FakeConnectivityService(initialOnline: true);
     final sync = SyncEngine<AttendanceEvent>(
       outbox: outbox,
       transport: AttendanceRemoteDataSource(
@@ -193,7 +200,7 @@ void main() {
             ..httpClientAdapter = adapter,
         ),
       ),
-      connectivity: _FakeConnectivity(true),
+      connectivity: online,
     );
 
     final summary = await sync.syncPending();
@@ -204,5 +211,63 @@ void main() {
     expect(saved.syncStatus, SyncStatus.rejected);
     expect(saved.rejectReason, contains('already recorded'));
     await db.close();
+    online.dispose();
+  });
+
+  test('transient 500 halts sync immediately to preserve check-in/out order',
+      () async {
+    final db = await AppDatabase.open(
+      customPath: dbPath,
+      factory: databaseFactoryFfi,
+    );
+    final outbox = OutboxStore(db);
+    await outbox.enqueue(
+      AttendanceEvent(
+        eventId: 'ev-in',
+        type: AttendanceEventType.checkIn,
+        workDate: '2026-11-27',
+        occurredAtUtc: DateTime.utc(2026, 11, 27, 4, 0),
+        latitude: 10.0101,
+        longitude: 76.3637,
+        accuracyMeters: 10,
+        syncStatus: SyncStatus.pending,
+        createdAtUtc: DateTime.utc(2026, 11, 27, 4, 0),
+      ),
+    );
+    await outbox.enqueue(
+      AttendanceEvent(
+        eventId: 'ev-out',
+        type: AttendanceEventType.checkOut,
+        workDate: '2026-11-27',
+        occurredAtUtc: DateTime.utc(2026, 11, 27, 12, 0),
+        latitude: 10.0101,
+        longitude: 76.3637,
+        accuracyMeters: 10,
+        syncStatus: SyncStatus.pending,
+        createdAtUtc: DateTime.utc(2026, 11, 27, 12, 0),
+      ),
+    );
+
+    final adapter = _OrderedRecordingAdapter(statusToReturn: 500);
+    final online = FakeConnectivityService(initialOnline: true);
+    final sync = SyncEngine<AttendanceEvent>(
+      outbox: outbox,
+      transport: AttendanceRemoteDataSource(
+        DioApiService(
+          dio: Dio(BaseOptions(baseUrl: 'http://localhost:8080'))
+            ..httpClientAdapter = adapter,
+        ),
+      ),
+      connectivity: online,
+    );
+
+    final summary = await sync.syncPending();
+    expect(summary.stoppedOnTransientError, isTrue);
+    expect(summary.remainingPendingCount, 2);
+    // Only check_in was attempted; check_out never overtook it.
+    expect(adapter.receivedTypes, ['check_in']);
+
+    await db.close();
+    online.dispose();
   });
 }
